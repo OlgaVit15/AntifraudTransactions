@@ -1,0 +1,64 @@
+<clickhouse>
+    <remote_servers>
+        <my_cluster>
+            <shard>
+                <internal_replication>true</internal_replication>
+                <replica>
+                    <host>ch1</host>
+                    <port>9000</port>
+<!--                    <user>default</user>-->
+<!--                    <password>123</password>-->
+                </replica>
+                <replica>
+                    <host>ch2</host>
+                    <port>9000</port>
+<!--                    <user>default</user>-->
+<!--                    <password>123</password>-->
+                </replica>
+                <replica>
+                    <host>ch3</host>
+                    <port>9000</port>
+<!--                    <user>default</user>-->
+<!--                    <password>123</password>-->
+                </replica>
+            </shard>
+        </my_cluster>
+    </remote_servers>
+
+    <zookeeper>
+        <node><host>ch1</host><port>2181</port></node>
+        <node><host>ch2</host><port>2181</port></node>
+        <node><host>ch3</host><port>2181</port></node>
+    </zookeeper>
+
+    <keeper_server>
+        <tcp_port>2181</tcp_port>
+        <server_id>1</server_id> <!-- КРИТИЧНО: здесь 1 -->
+        <log_storage_path>/var/lib/clickhouse/coordination/logs</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <coordination_settings>
+            <operation_timeout_ms>10000</operation_timeout_ms>
+            <session_timeout_ms>30000</session_timeout_ms>
+        </coordination_settings>
+        <raft_configuration>
+            <server><id>1</id><hostname>ch1</hostname><port>9234</port></server>
+            <server><id>2</id><hostname>ch2</hostname><port>9234</port></server>
+            <server><id>3</id><hostname>ch3</hostname><port>9234</port></server>
+        </raft_configuration>
+    </keeper_server>
+
+    <macros>
+        <shard>01</shard>
+        <replica>ch1</replica>
+    </macros>
+
+    <prometheus>
+        <endpoint>/metrics</endpoint>
+        <port>9363</port>
+        <metrics>true</metrics>
+        <events>true</events>
+        <asynchronous_metrics>true</asynchronous_metrics>
+        <errors>true</errors>
+    </prometheus>
+
+</clickhouse>

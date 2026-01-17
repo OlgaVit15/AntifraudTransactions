@@ -1,0 +1,14 @@
+scrape_configs:
+  - job_name: 'pushgateway'
+    static_configs:
+      - targets: ['host.docker.internal:9090']  # или 'localhost:9090', или 'pushgateway:9090', в зависимости от вашей сети
+  - job_name: 'kafka'
+    static_configs:
+      - targets: [ 'kafka-exporter:9308' ]
+  - job_name: 'postgres'
+    static_configs:
+      - targets: ['postgres_exporter:9187']
+  - job_name: 'clickhouse'
+    static_configs:
+      - targets: ['clickhouse_exporter:9116','ch1:9363', 'ch2:9363', 'ch3:9363']
+#      ['ch1:8123', 'ch2:8123', 'ch3:8123']

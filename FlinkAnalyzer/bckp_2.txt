@@ -1,0 +1,46 @@
+package org.analyzer.processors;
+
+import org.analyzer.entities.TransactionRequest;
+import org.analyzer.entities.TransactionResponse;
+import org.apache.flink.streaming.api.functions.ProcessFunction;
+import org.apache.flink.util.Collector;
+import org.apache.flink.util.OutputTag;
+
+import java.math.BigDecimal;
+import java.util.Collections;
+
+public class Rule1HighAmountProcessor extends ProcessFunction<TransactionRequest, TransactionResponse> {
+
+    private static final OutputTag<TransactionRequest> PASSED_RULE_1_TAG =
+            new OutputTag<TransactionRequest>("passed-rule-1"){};
+
+    private final BigDecimal threshold;
+
+    public Rule1HighAmountProcessor(BigDecimal threshold) {
+        this.threshold = threshold;
+    }
+
+    @Override
+    public void processElement(TransactionRequest request, Context context,
+                               Collector<TransactionResponse> out) throws Exception {
+
+        // Проверяем Rule 1: Сумма > X
+        if (request.getAmount() != null && request.getAmount().compareTo(threshold) > 0) {
+            // Правило сработало: немедленно отправляем во внешний поток (out)
+            TransactionResponse response = TransactionResponse.builder()
+                    .transactionId(request.getTransactionId())
+                    .accountId(request.getAccountId())
+                    .amount(request.getAmount())
+                    .country(request.getCountry())
+                    .merchant(request.getMerchant())
+                    .createdAt(request.getCreatedAt())
+                    .result("FRAUD")
+                    .rulesTriggered(Collections.singletonList("high_amount_rule"))
+                    .build();
+            out.collect(response);
+
+        } else {
+            context.output(PASSED_RULE_1_TAG, request);
+        }
+    }
+}

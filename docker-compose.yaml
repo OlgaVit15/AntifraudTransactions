@@ -1,0 +1,444 @@
+version: '3.8'
+x-environment: &environment
+  CLICKHOUSE_USER: default
+  CLICKHOUSE_PASSWORD: 123
+  CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+  CLICKHOUSE_CONFIG_max_memory_usage: 30000000000
+  CLICKHOUSE_CONFIG_max_partitions_per_insert_block: 100
+  CLICKHOUSE_CONFIG_max_concurrent_queries: 20
+  CLICKHOUSE_CONFIG_max_threads: 4
+  CLICKHOUSE_REPLICATION: "1"
+
+services:
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.4
+    restart: always
+    environment:
+      ZOOKEEPER_SERVER_ID: 1
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_SERVERS: 'zookeeper:22888:23888'
+    ports:
+      - 22181:2181
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.4
+    depends_on:
+      - zookeeper
+    ports:
+      - 9092:9092
+      - 9094:9094
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: INSIDE://kafka:9092,OUTSIDE://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INSIDE:PLAINTEXT,OUTSIDE:PLAINTEXT
+      KAFKA_LISTENERS: INSIDE://0.0.0.0:9092,OUTSIDE://0.0.0.0:9094
+      KAFKA_INTER_BROKER_LISTENER_NAME: INSIDE
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:latest
+    command: ["--kafka.server=kafka:9092"]
+    ports:
+      - 9308:9308 # Prometheus будет забирать метрики отсюда
+    depends_on:
+      - kafka
+    restart: always
+
+  jobmanager:
+    image: apache/flink:1.20.0-java17
+    build:
+      context: .
+      dockerfile: ./build/Dockerfile.flink
+    ports:
+      - "8081:8081" # Flink UI
+      - "6123:6123" # RPC Port
+    environment:
+      - JOB_MANAGER_RPC_ADDRESS=jobmanager
+      - KAFKA_REQUEST_TIMEOUT_MS=180000
+      - KAFKA_METADATA_FETCH_TIMEOUT_MS=180000
+      - KAFKA_SESSION_TIMEOUT_MS=180000
+    volumes:
+      - ./flink/conf/config.yaml:/opt/flink/conf/config.yaml
+      - ./flink/checkpoints:/opt/flink/checkpoints
+      - ./flink/jars:/opt/flink/jars
+      - ./flink/entrypoint.sh:/opt/entrypoint.sh
+    command: jobmanager
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 600M
+
+  taskmanager:
+    image: apache/flink:1.20.0-java17
+    depends_on:
+      - jobmanager
+    environment:
+      - TASK_MANAGER_NUMBER_OF_TASK_SLOTS=1
+      - JOB_MANAGER_RPC_ADDRESS=jobmanager
+    command: taskmanager
+    volumes:
+      - ./flink/conf/config.yaml:/opt/flink/conf/config.yaml
+      - ./flink/checkpoints:/opt/flink/checkpoints
+      - ./flink/jars:/opt/flink/jars
+
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 600M
+
+  my-script:
+    image: alpine:latest  # Используем образ Alpine
+    depends_on:
+      - taskmanager
+      - jobmanager
+    volumes:
+      - ./flink/entrypoint.sh:/scripts/entrypoint.sh
+      - ./flink/jars/Antifraud-1.0-SNAPSHOT-shaded.jar:/scripts/Antifraud-1.0-SNAPSHOT-shaded.jar
+    command: [ "sh", "/scripts/entrypoint.sh" ]
+    restart: "no"
+    entrypoint: [ "/bin/sh", "-c", "apk add --no-cache curl && exec sh /scripts/entrypoint.sh" ]
+
+  etcd:
+    image: bitnamilegacy/etcd:latest
+    environment:
+      - ALLOW_NONE_AUTHENTICATION=yes
+
+  pg-node-1:
+    image: bitnamilegacy/postgresql-repmgr:17
+    container_name: pg-node-1
+    environment:
+      - POSTGRESQL_POSTGRES_PASSWORD=adminpassword
+      - POSTGRESQL_PASSWORD=example
+      - POSTGRESQL_USERNAME=suser
+      - POSTGRESQL_DATABASE=transactions_dwh
+      - REPMGR_PASSWORD=example  # Убедитесь, что это совпадает с паролем для repmgr
+      - REPMGR_PRIMARY_HOST=pg-node-1
+      - REPMGR_PARTNER_NODES=pg-node-1,pg-node-2
+      - REPMGR_NODE_NAME=pg-node-1
+      - REPMGR_NODE_NETWORK_NAME=pg-node-1
+      - REPMGR_FAILOVER=automatic
+      - REPMGR_DAEMON_START=yes
+      - REPMGR_RECONNECT_ATTEMPTS=5
+      - REPMGR_RECONNECT_INTERVAL=5
+
+    volumes:
+      - pg_1_data:/bitnami/postgresql
+
+  pg-node-2:
+    image: bitnamilegacy/postgresql-repmgr:17
+    container_name: pg-node-2
+    depends_on:
+      - pg-node-1
+    environment:
+      - POSTGRESQL_POSTGRES_PASSWORD=adminpassword
+      - POSTGRESQL_PASSWORD=example
+      - POSTGRESQL_USERNAME=suser
+      - POSTGRESQL_DATABASE=transactions_dwh
+      - REPMGR_PASSWORD=example  # Убедитесь, что это совпадает с паролем для repmgr
+      - REPMGR_PRIMARY_HOST=pg-node-1
+      - REPMGR_PARTNER_NODES=pg-node-1,pg-node-2
+      - REPMGR_NODE_NAME=pg-node-2
+      - REPMGR_NODE_NETWORK_NAME=pg-node-2
+      - REPMGR_FAILOVER=automatic
+      - REPMGR_DAEMON_START=yes
+      - REPMGR_RECONNECT_ATTEMPTS=5
+      - REPMGR_RECONNECT_INTERVAL=5
+
+    volumes:
+      - pg_2_data:/bitnami/postgresql
+
+  pg-gateway:
+    image: bitnamilegacy/haproxy:latest
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./pg-gateway/haproxy.cfg:/bitnami/haproxy/conf/haproxy.cfg:ro
+    depends_on:
+      - pg-node-1
+      - pg-node-2
+
+  pg_backup:
+    image: prodrigestivill/postgres-backup-local:17
+    container_name: pg_backup
+    restart: always
+    depends_on:
+      - pg-gateway
+    volumes:
+      - ./backups:/backups
+    environment:
+      - POSTGRES_HOST=pg-gateway
+      - POSTGRES_DB=transactions_dwh
+      - POSTGRES_USER=suser
+      - POSTGRES_PASSWORD=example
+      - SCHEDULE=@daily
+      - BACKUP_KEEP_DAYS=7
+      - BACKUP_SUFFIX=.sql.gz
+
+  postgres_exporter:
+    image: wrouesnel/postgres_exporter:latest
+    container_name: postgres_exporter
+    environment:
+      - DATA_SOURCE_NAME=postgresql://suser:example@pg-gateway:5432/transactions_dwh?sslmode=disable
+    ports:
+      - "9187:9187"
+
+  adminer_dwh:
+    image: adminer
+    restart: always
+    ports:
+      - 8085:8080
+    depends_on:
+      pg-gateway:
+        condition: service_started
+    environment:
+      ADMINER_DEFAULT_SERVER: pg-gateway
+
+  ch1:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: ch1
+    hostname: ch1
+    ports:
+      - "8123:8123"
+      - "9001:9000"
+    environment:
+      <<: *environment
+    volumes:
+      - ch1_data:/var/lib/clickhouse
+      - ./clickhouse/ch1_conf/config.xml:/etc/clickhouse-server/config.d/config.xml
+
+  ch2:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: ch2
+    hostname: ch2
+    ports:
+      - "8124:8123"
+      - "9002:9000"
+    environment:
+      <<: *environment
+    volumes:
+      - ch2_data:/var/lib/clickhouse
+      - ./clickhouse/ch2_conf/config.xml:/etc/clickhouse-server/config.d/config.xml
+
+  ch3:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: ch3
+    hostname: ch3
+    ports:
+      - "8125:8123"
+      - "9003:9000"
+    environment:
+      <<: *environment
+    volumes:
+      - ch3_data:/var/lib/clickhouse
+      - ./clickhouse/ch3_conf/config.xml:/etc/clickhouse-server/config.d/config.xml
+
+  ch-gateway:
+    image: bitnamilegacy/haproxy:latest
+    container_name: ch-gateway
+    ports:
+      - "8127:8123" # Пробрасываем HTTP
+      - "9005:9000" # Пробрасываем Native
+      - "8404:8404" # Статистика HAProxy (посмотреть глазами, что упало)
+    volumes:
+      - ./clickhouse/haproxy.cfg:/bitnami/haproxy/conf/haproxy.cfg:ro
+    depends_on:
+      - ch1
+      - ch2
+      - ch3
+
+  airflow_postgres:
+    image: postgres:13
+    container_name: airflow_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "5438:5432" # Открываем порт для доступа извне (например, через Adminer)
+    volumes:
+      - apg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "airflow" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  airflow-init:
+    build:
+      context: .
+      dockerfile: ./build/Dockerfile.airflow
+    image: apache/airflow:2.8.1-python3.10
+    container_name: airflow-init
+    entrypoint: /bin/bash
+    environment:
+      &airflow_common_env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow_postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "super-secret-key"
+      _PIP_ADDITIONAL_REQUIREMENTS: "confluent_kafka airflow_clickhouse_plugin airflow-providers-clickhouse"
+    volumes:
+      - ./airflow-local-etl/dags:/opt/airflow/dags
+      - ./airflow-local-etl/dags/ddl:/opt/airflow/dags/ddl
+      - ./airflow-local-etl/dags/config:/opt/airflow/dags/config
+      - ./airflow-local-etl/plugins:/opt/airflow/plugins
+      - ./airflow-local-etl/logs:/opt/airflow/logs
+      - ./airflow-local-etl/test:/opt/airflow/test
+    command: >
+      -c "airflow db init && python /opt/airflow/dags/create_connections.py"
+    depends_on:
+      airflow_postgres:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-webserver:
+    build:
+      context: .
+      dockerfile: ./build/Dockerfile.airflow
+    image: apache/airflow:2.8.1-python3.10
+    container_name: airflow-webserver
+    command: [ "airflow", "webserver" ]
+    ports:
+      - "8088:8080" # UI Airflow
+    environment:
+      <<: *airflow_common_env
+      _PIP_ADDITIONAL_REQUIREMENTS: "confluent_kafka airflow_clickhouse_plugin airflow-providers-clickhouse"
+      AIRFLOW__WEBSERVER__WEB_SERVER_PORT: "8080"
+      AIRFLOW__WEBSERVER__WORKERS: "4"
+    volumes:
+      - ./airflow-local-etl/dags:/opt/airflow/dags
+      - ./airflow-local-etl/dags/ddl:/opt/airflow/dags/ddl
+      - ./airflow-local-etl/dags/config:/opt/airflow/dags/config
+      - ./airflow-local-etl/plugins:/opt/airflow/plugins
+      - ./airflow-local-etl/logs:/opt/airflow/logs
+      - ./airflow-local-etl/test:/opt/airflow/test
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      airflow_postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "--fail", "http://localhost:8080/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    develop:
+      watch:
+        - action: sync
+          path: ./airflow-local-etl/
+          target: /opt/airflow/
+
+  airflow-scheduler:
+    build:
+      context: .
+      dockerfile: ./build/Dockerfile.airflow
+    image: apache/airflow:2.8.1-python3.10
+    container_name: airflow-scheduler
+    command: [ "airflow", "scheduler" ]
+    environment:
+      <<: *airflow_common_env
+      _PIP_ADDITIONAL_REQUIREMENTS: "confluent_kafka airflow_clickhouse_plugin airflow-providers-clickhouse"
+    volumes:
+      - ./airflow-local-etl/dags:/opt/airflow/dags
+      - ./airflow-local-etl/dags/ddl:/opt/airflow/dags/ddl
+      - ./airflow-local-etl/dags/config:/opt/airflow/dags/config
+      - ./airflow-local-etl/plugins:/opt/airflow/plugins
+      - ./airflow-local-etl/logs:/opt/airflow/logs
+      - ./airflow-local-etl/test:/opt/airflow/test
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      airflow_postgres:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync
+          path: ./airflow-local-etl/
+          target: /opt/airflow/
+
+  pushgateway:
+    image: prom/pushgateway:latest
+    ports:
+      - "9090:9091"  # Если Prometheus должен обращаться к нему извне
+      - "9091:9091"
+
+  prometheus:
+    image: prom/prometheus:latest
+    depends_on:
+      - kafka
+    ports:
+      - "9000:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=Admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+
+  transactions_generator:
+    image: vvo15/antifraud-gen
+    ports:
+      - "6060:6060"
+
+  transactions_generator_api:
+    image: vvo15/antifraud-api
+    restart: always
+    depends_on:
+      - transactions_generator
+
+  rst_api:
+    image: vvo15/transactions-http-api
+    restart: always
+    depends_on:
+      - kafka
+      - ch-gateway
+    ports:
+        - "7077:7077"
+
+  superset1:
+    build: ./superset
+    container_name: superset1
+    ports:
+      - "8089:8088"
+    environment:
+      SUPERSET_SECRET_KEY: "9dfc3c4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f"
+    volumes:
+      - superset_volume1:/app/superset_home
+    depends_on:
+      - ch-gateway
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  pg_1_data:
+  pg_2_data:
+  pgs_data:
+  apg_data:
+  grafana_data:
+  ch1_data:
+  ch2_data:
+  ch3_data:
+  superset_volume1:
+
+networks:
+  eventhub-net:
+    driver: bridge

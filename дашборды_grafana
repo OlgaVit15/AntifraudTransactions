@@ -1,0 +1,12 @@
+ClickHouse 14192
+Flink Dashboard 11049
+Flink Monitoring
+Fraud Detected Dynamic:
+Fraud Detection Dynamic
+sum by(job) (increase(flink_taskmanager_job_task_operator_fraud_detection_metrics_fraud_detected_total[5m]))
+KafkaSourceReader KafkaConsumer Fetch Latency:
+avg by(service) (rate(flink_taskmanager_job_task_operator_KafkaSourceReader_KafkaConsumer_fetch_latency_max[5m]))
+RPS
+sum by(job) (rate(flink_taskmanager_job_task_operator_KafkaProducer_request_total[5m]))
+Kafka Exporter Overview 7589
+PostgreSQL Exporter Quickstart and Dashboard 14114

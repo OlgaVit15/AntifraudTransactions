@@ -1,0 +1,14 @@
+FROM apache/flink:1.20.0-java17
+
+# Копируем ваш JAR файл в контейнер
+COPY ./flink/jars/Antifraud-1.0-SNAPSHOT-shaded.jar /opt/flink/jars/Antifraud-1.0-SNAPSHOT-shaded.jar
+
+# Копируем скрипт для загрузки джоба
+COPY entrypoint.sh /opt/flink/entrypoint.sh
+RUN chmod +x /opt/flink/entrypoint.sh
+
+# Устанавливаем рабочую директорию
+WORKDIR /opt/flink
+
+# Запускаем основной процесс Flink и ваш скрипт
+CMD ["bash", "/opt/flink/entrypoint.sh"]

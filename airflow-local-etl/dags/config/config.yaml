@@ -1,0 +1,16 @@
+connections:
+  - conn_id: pg_dwh_db
+    conn_type: postgres
+    host: pg-gateway
+    schema: transactions_dwh
+    login: suser
+    password: "example"
+    port: 5432
+
+  - conn_id: ch_conn
+    conn_type: clickhouse
+    host: ch-gateway
+    schema: default
+    login: default
+    password: "123"
+    port: 9000

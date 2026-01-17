@@ -1,0 +1,121 @@
+package org.analyzer; // Убедитесь, что пакет соответствует
+
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.MapFunction;
+import org.apache.flink.connector.kafka.source.KafkaSource;
+import org.apache.flink.connector.kafka.sink.KafkaSink;
+import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
+import org.apache.flink.api.common.serialization.SerializationSchema;
+import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
+import org.apache.flink.formats.json.JsonDeserializationSchema;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
+import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+public class Main {
+
+    public static class JsonTransactionResponseSerializer implements SerializationSchema<TransactionResponse> {
+        private static final ObjectMapper objectMapper = new ObjectMapper();
+
+        static {
+            objectMapper.registerModule(new JavaTimeModule());
+        }
+
+        @Override
+        public byte[] serialize(TransactionResponse element) {
+            try {
+                return objectMapper.writeValueAsBytes(element);
+            } catch (Exception e) {
+                // Обработка ошибок сериализации
+                System.err.println("Error serializing TransactionResponse: " + e.getMessage());
+                return new byte[0];
+            }
+        }
+    }
+
+
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+
+        String brokers = "host.docker.internal:9092";
+        String requestTopic = "transaction-request-topic";
+        String responseTopic = "transaction-response-topic";
+        String groupId = "flink-transaction-analyzer-group";
+
+        // --- 1. Настройка Kafka Source для TransactionRequest ---
+        KafkaSource<TransactionRequest> source = KafkaSource.<TransactionRequest>builder()
+                .setBootstrapServers(brokers)
+                .setTopics(requestTopic)
+                .setGroupId(groupId)
+                .setStartingOffsets(OffsetsInitializer.latest())
+                .setValueOnlyDeserializer(new JsonDeserializationSchema<>(TransactionRequest.class))
+                .build();
+
+        DataStream<TransactionRequest> requestStream = env.fromSource(source,
+                WatermarkStrategy.noWatermarks(),
+                "Kafka Transaction Request Source");
+
+        DataStream<TransactionResponse> responseStream = requestStream
+                .map(new MapFunction<TransactionRequest, TransactionResponse>() {
+                    private static final long serialVersionUID = 1L;
+
+                    @Override
+                    public TransactionResponse map(TransactionRequest request) throws Exception {
+                        String result;
+                        List<String> rulesTriggered;
+
+                        if (request.getAmount() != null && request.getAmount().compareTo(new BigDecimal("1000")) > 0) {
+                            result = "FRAUD";
+                            rulesTriggered = Arrays.asList("high_amount_rule");
+                        } else {
+                            result = "APPROVED";
+                            rulesTriggered = Collections.emptyList();
+                        }
+
+                        return TransactionResponse.builder()
+                                .transactionId(request.getTransactionId())
+                                .accountId(request.getAccountId())
+                                .amount(request.getAmount())
+                                .country(request.getCountry())
+                                .merchant(request.getMerchant())
+                                .createdAt(request.getCreatedAt())
+                                .result(result)
+                                .rulesTriggered(rulesTriggered)
+                                .build();
+                    }
+                })
+                .name("Transaction Analyzer Map");
+
+        responseStream.print("Sending Response");
+
+        KafkaSink<TransactionResponse> sink = KafkaSink.<TransactionResponse>builder()
+                .setBootstrapServers(brokers)
+                .setRecordSerializer(KafkaRecordSerializationSchema.builder()
+                        .setTopic(responseTopic)
+                        .setKeySerializationSchema(new SerializationSchema<TransactionResponse>() {
+                            private static final long serialVersionUID = 1L;
+                            @Override
+                            public byte[] serialize(TransactionResponse element) {
+                                return element.getTransactionId().getBytes();
+                            }
+                        })
+                        // Для значения используем наш JsonTransactionResponseSerializer
+                        .setValueSerializationSchema(new JsonTransactionResponseSerializer())
+                        .build()
+                )
+                .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE) // Гарантия доставки
+                .build();
+
+        responseStream.sinkTo(sink).name("Kafka Transaction Response Sink");
+
+        env.execute("Flink Transaction Analyzer Job");
+    }
+}

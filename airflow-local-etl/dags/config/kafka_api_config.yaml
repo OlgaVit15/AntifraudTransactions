@@ -1,0 +1,17 @@
+transactions:
+  kafka_srvrs: "host.docker.internal:9092"
+  topic: "transaction-request-topic"
+  poll_timeout: 30
+  count: 20
+  tgt_hook: "pg_dwh_db"
+  tgt_name: "ods.kafka_transactions"
+  columns: ["transaction_num", "transaction_info", "kafka_loaded_dttm"]
+
+processed_transactions:
+  kafka_srvrs: "host.docker.internal:9092"
+  topic: "transaction-response-topic"
+  poll_timeout: 30
+  count: 20
+  tgt_hook: "pg_dwh_db"
+  tgt_name: "ods.kafka_processed_transactions"
+  columns: ["transaction_num", "transaction_info", "kafka_loaded_dttm"]

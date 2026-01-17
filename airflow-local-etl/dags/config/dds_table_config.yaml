@@ -1,0 +1,9 @@
+transactions:
+  con_id: "pg_dwh_db"
+  src_name: "ods.kafka_transactions"
+  tgt_name: "stg.kafka_transactions"
+  src_columns: [ "transaction_num", "transaction_info", "kafka_loaded_dttm", "changed_dttm"]
+  tgt_columns: ["transaction_num","created_at_dttm","account_id","amount","currency","country","merchant","source","loaded_dttm","changed_dttm"]
+  inc_field: "changed_dttm"
+  tfm_field: "transaction_info"
+  tfm_columns: ["transactionId","createdAt","accountId","amount","currency","country","merchant","source"]
